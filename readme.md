@@ -392,7 +392,13 @@ logs/
 .DS_Store
 .vscode/
 ```
+## License
 
+This project is licensed under the MIT License.
+
+Copyright (c) 2026 [Your Full Legal Name]
+
+See the [LICENSE](LICENSE) file for details.
 
 ## Author
 
