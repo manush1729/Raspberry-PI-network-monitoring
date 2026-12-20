@@ -1,0 +1,15 @@
+[Unit]
+Description=Raspberry Pi IP Monitoring Service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=[Your PI user]
+WorkingDirectory=[Your working directory]
+ExecStart=[Your working directory]/.venv/bin/python [Your working directory]/ip_monitor.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
