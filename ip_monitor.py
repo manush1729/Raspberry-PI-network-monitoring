@@ -334,11 +334,17 @@ def discover_default_gateway_igd(gateway):
     return next(iter(locations), None)
 
 
-def configure_upnp_ssh():
-    """Map an external TCP port to this Pi's SSH port through its default gateway."""
+def configure_upnp_ssh(local_ip=None, refresh_existing=False):
+    """
+    Map an external TCP port to this Pi's SSH port through its default gateway.
+
+    When refresh_existing=True, an existing mapping created by this
+    application is moved from its old LAN address to local_ip. Mappings
+    belonging to other devices are never modified.
+    """
     result = {"success": False, "external_port": None, "status": "UPnP not configured"}
     gateway = get_default_gateway()
-    local_ip = get_private_ip()
+    local_ip = validate_ipv4(local_ip) if local_ip else get_private_ip()
 
     if not gateway:
         result["status"] = "Default gateway not found"
@@ -377,22 +383,90 @@ def configure_upnp_ssh():
 
         for external_port in SSH_EXTERNAL_PORT_CANDIDATES:
             existing = upnp.getspecificportmapping(external_port, "TCP")
+
             if existing:
                 existing_client = existing[0]
                 existing_internal_port = existing[1]
-                if existing_client == local_ip and int(existing_internal_port) == SSH_INTERNAL_PORT:
-                    return {"success": True, "external_port": external_port,
-                            "status": "Existing SSH mapping confirmed"}
+                existing_description = existing[2] if len(existing) > 2 else ""
+
+                # The mapping is already correct for the current Pi address.
+                if (
+                    existing_client == local_ip
+                    and int(existing_internal_port) == SSH_INTERNAL_PORT
+                ):
+                    return {
+                        "success": True,
+                        "external_port": external_port,
+                        "status": "Existing SSH mapping confirmed"
+                    }
+
+                # Only move a stale mapping that this application created.
+                # Never delete or overwrite another device's port mapping.
+                if (
+                    refresh_existing
+                    and existing_description == UPNP_DESCRIPTION
+                    and int(existing_internal_port) == SSH_INTERNAL_PORT
+                ):
+                    old_client = existing_client
+                    old_internal_port = int(existing_internal_port)
+
+                    try:
+                        deleted = upnp.deleteportmapping(external_port, "TCP")
+                    except Exception:
+                        deleted = False
+
+                    if deleted:
+                        try:
+                            added = upnp.addportmapping(
+                                external_port, "TCP", local_ip, SSH_INTERNAL_PORT,
+                                UPNP_DESCRIPTION, "", 0
+                            )
+                        except Exception:
+                            added = False
+
+                        if added:
+                            logger.info(
+                                "UPnP SSH mapping moved to the new LAN address on external TCP port %d.",
+                                external_port
+                            )
+                            return {
+                                "success": True,
+                                "external_port": external_port,
+                                "status": "Existing SSH mapping updated for the new private IP"
+                            }
+
+                        # Best-effort rollback if the refresh fails.
+                        try:
+                            upnp.addportmapping(
+                                external_port, "TCP", old_client, old_internal_port,
+                                UPNP_DESCRIPTION, "", 0
+                            )
+                        except Exception:
+                            pass
+
+                # This port is occupied by a mapping we must not alter.
                 continue
 
-            added = upnp.addportmapping(
-                external_port, "TCP", local_ip, SSH_INTERNAL_PORT,
-                UPNP_DESCRIPTION, "", 0
-            )
+            # No mapping occupies this candidate; try to create one for the Pi.
+            try:
+                added = upnp.addportmapping(
+                    external_port, "TCP", local_ip, SSH_INTERNAL_PORT,
+                    UPNP_DESCRIPTION, "", 0
+                )
+            except Exception:
+                added = False
+
             if added:
                 logger.info("UPnP SSH mapping created on external TCP port %d.", external_port)
-                return {"success": True, "external_port": external_port,
-                        "status": "SSH mapping created"}
+                return {
+                    "success": True,
+                    "external_port": external_port,
+                    "status": (
+                        "SSH mapping created for the new private IP"
+                        if refresh_existing
+                        else "SSH mapping created"
+                    )
+                }
 
         result["status"] = "No available external TCP port could be mapped"
         return result
@@ -833,12 +907,35 @@ def _record_ip_changes(public_ip, private_ip):
             ])
 
         if private_notification_change:
+            # Refresh UPnP whenever the Pi's private address changes.
+            # This also creates a mapping if the new address has no mapping.
+            upnp_result = configure_upnp_ssh(
+                local_ip=private_ip,
+                refresh_existing=True
+            )
+
             changes.extend([
                 "",
                 "Private IPv4 changed:",
                 f"Previous: {last_notified_private_ip}",
-                f"Current: {private_ip}"
+                f"Current: {private_ip}",
+                "",
+                "SSH UPnP:",
+                upnp_result["status"],
+                f"External SSH port: {upnp_result['external_port'] or 'Unavailable'}",
+                f"SSH destination: {private_ip}:{SSH_INTERNAL_PORT}"
             ])
+
+            if upnp_result["success"]:
+                logger.info(
+                    "UPnP SSH mapping is ready after private IP change (external TCP port %s).",
+                    upnp_result["external_port"]
+                )
+            else:
+                logger.warning(
+                    "UPnP refresh failed after private IP change: %s",
+                    upnp_result["status"]
+                )
 
         changes.extend([
             "",
