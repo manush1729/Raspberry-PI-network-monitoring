@@ -278,7 +278,7 @@ def get_hostname():
 # ============================================================
 
 SSH_INTERNAL_PORT = 22
-SSH_EXTERNAL_PORT_CANDIDATES = [22] + list(range(2222, 2323))
+SSH_EXTERNAL_PORT_CANDIDATES = list(range(2222, 2323))
 UPNP_DESCRIPTION = "Raspberry Pi SSH access"
 
 
